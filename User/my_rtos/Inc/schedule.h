@@ -17,13 +17,13 @@
 
 #define TICK_HALF_RANGE                 0x80000000UL
 
-enum State {
+typedef enum State {
     READY   = 0, // 就绪表
     DELAY   = 1, // 延时表
     SUSPEND = 2, // 挂起表
     DEAD    = 3, // 死亡表
     BLOCK   = 4  // 阻塞表
-};
+} TaskState_t;
 
 typedef enum {
     WAIT_NONE,

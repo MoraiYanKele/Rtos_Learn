@@ -5,6 +5,9 @@ static void TaskExitError(void) {
     Error_Handler();
 }
 
+#define vPortSVCHandler SVC_Handler
+#define xPortPendSVHandler PendSV_Handler
+
 uint32_t nextTicks = ~(uint32_t)0;
 uint32_t tickBase = 0;
 
@@ -142,6 +145,7 @@ void TaskDelay(uint16_t _ticks) {
 // }
 
 void CheckTicks(void) {
+    uint8_t need_switch = false;
     tickBase += 1;
 
     uint32_t lookup_table = stateTable[DELAY];
@@ -162,14 +166,16 @@ void CheckTicks(void) {
                 stateTable[DELAY] &= ~task_bit;
                 stateTable[READY] |= task_bit;
             }
+            if (task->priority > currentTCB->priority) {
+                need_switch = true;
+            }
         }
     }
-    SwitchTask();
+    if (need_switch) {
+        SwitchTask();
+    }
 }
 
-
-#define vPortSVCHandler SVC_Handler
-#define xPortPendSVHandler PendSV_Handler
 
 
 __attribute__((naked)) void vPortSVCHandler(void) {
