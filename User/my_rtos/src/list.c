@@ -5,6 +5,7 @@ uint8_t ListInit(List_t *list) {
     list->count = 0;
     list->head.next = &list->head;
     list->head.prev = &list->head;
+    list->head.theList = list;
     list->saveNode = &list->head;
     return true;
 }
