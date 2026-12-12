@@ -41,6 +41,24 @@ uint8_t ListAdd(List_t *list, ListNode_t *node) {
     return true;
 }
 
+uint8_t ListAddEnd(List_t *list, ListNode_t *node) {
+    if (list == NULL || node == NULL) return false;
+    if (node->theList != NULL) return false;
+
+    ListNode_t *saveNode = list->saveNode;
+
+    node->prev = saveNode->prev;
+    node->next = saveNode;
+
+    saveNode->prev->next = node;
+    saveNode->prev = node;
+
+    node->theList = list;
+    list->count += 1;
+    
+    return true;
+}
+
 uint8_t ListRemove(List_t *list, ListNode_t *node) {
     if (list == NULL || node == NULL) return false;
     if (node == &list->head) return false;

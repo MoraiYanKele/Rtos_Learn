@@ -18,5 +18,6 @@ Class (List_t) {
 
 uint8_t ListInit(List_t *list);
 uint8_t ListNodeInit(ListNode_t *node);
+uint8_t ListAddEnd(List_t *list, ListNode_t *node);
 uint8_t ListAdd(List_t *list, ListNode_t *node);
 uint8_t ListRemove(List_t *list, ListNode_t *node);
