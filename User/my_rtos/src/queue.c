@@ -20,11 +20,13 @@ Queue_t *QueueCrate(uint32_t queueLength, uint32_t queueSize) {
         .readPoint = (uint8_t *)(message_start + (queueLength - 1) * queueSize),
         .writePoint = message_start,
         .messageNumber = 0UL,
-        .sendTable = 0UL,
-        .receiveTable = 0UL,
         .nodeSize = queueSize,
         .nodeNumber = queueLength,
     };
+
+    ListInit(&queue->sendList);
+    ListInit(&queue->receiveList);
+
     return queue;
 }
 
@@ -33,7 +35,7 @@ uint8_t QueueDelete(Queue_t *queue) {
         return false;
     }
     uint32_t basepri = EnterCritical();
-    if (queue->receiveTable != 0 || queue->sendTable != 0) {
+    if (!ListIsEmpty(&queue->receiveList) || !ListIsEmpty(&queue->sendList)) {
         ExitCritical(basepri);
         return false;
     }
@@ -54,13 +56,13 @@ void WriteToQueue(Queue_t *queue, void *buff, uint32_t currentTcbPriority) {
         queue->writePoint = queue->startPoint;
     }
 
-    if (queue->receiveTable != 0) {
-        uint8_t priority = FindTopTcbIndex(queue->receiveTable);
-        TaskHandle_t task = GetTaskHandle(priority);
+    if (!ListIsEmpty(&queue->receiveList)) {
+        ListNode_t *node = ListGetFirst(&queue->receiveList);
+        TaskHandle_t task = container_of(node, TCB_t, ipcNode);
 
         TaskCompleteWaitLocked(task, WAIT_SIGNALED);
 
-        if (priority > currentTcbPriority) {
+        if (task->priority > currentTcbPriority) {
             SwitchTask();
         }        
     }
@@ -76,13 +78,14 @@ void ExtractFromQueue(Queue_t *queue, void *buff, uint32_t currentTcbPriority) {
     memcpy(buff, (void *)queue->readPoint, (size_t)queue->nodeSize);
     queue->messageNumber--;
 
-    if (queue->sendTable != 0) {
-        uint8_t priority = FindTopTcbIndex(queue->sendTable);
-        TaskHandle_t task = GetTaskHandle(priority);
+    if (!ListIsEmpty(&queue->sendList)) {
+        ListNode_t *node = ListGetFirst(&queue->sendList);
+        TaskHandle_t task = container_of(node, TCB_t, ipcNode);
+
 
         TaskCompleteWaitLocked(task, WAIT_SIGNALED);
 
-        if (priority > currentTcbPriority) {
+        if (task->priority > currentTcbPriority) {
             SwitchTask();
         }
     }
@@ -104,13 +107,14 @@ uint8_t QueueSend(Queue_t *queue, void *buff, uint32_t ticks) {
         ExitCritical(basepri);
         return false;
     }
+    uint32_t start_tick = tickBase;
     uint32_t end_tick = tickBase + ticks;
 
     for (;;) {
         
         WaitResult_t wait_res = cur_tcb->waitResult;
         
-        if (wait_res == WAIT_TIMEOUT || IsTickReached(tickBase, end_tick)) {
+        if (wait_res == WAIT_TIMEOUT || (uint32_t)(tickBase - start_tick) >= ticks) {
             cur_tcb->waitResult = WAIT_NONE;
             ExitCritical(basepri);
             return false;
@@ -121,14 +125,7 @@ uint8_t QueueSend(Queue_t *queue, void *buff, uint32_t ticks) {
             return true;
         }
 
-        cur_tcb->waitResult = WAIT_PENDING;
-        cur_tcb->waitTable = &queue->sendTable;
-
-        StateAdd(cur_tcb, cur_tcb->waitTable);
-        StateAdd(cur_tcb, &stateTable[BLOCK]);
-        StateAdd(cur_tcb, &stateTable[DELAY]);
-        wakeTicksTable[cur_prio] = end_tick;
-        StateRemove(cur_tcb, &stateTable[READY]);
+        TaskBlocked(cur_tcb, &queue->sendList, end_tick);
 
         SwitchTask();
         ExitCritical(basepri);
@@ -154,12 +151,13 @@ uint8_t QueueReceive(Queue_t *queue, void *buff, uint32_t ticks) {
         return false;
     }
 
+    uint32_t start_tick = tickBase;
     uint32_t end_tick = tickBase + ticks;
 
     for (;;) {
         WaitResult_t wait_res = cur_tcb->waitResult;
 
-        if (wait_res == WAIT_TIMEOUT || IsTickReached(tickBase, end_tick)) {
+        if (wait_res == WAIT_TIMEOUT || (uint32_t)(tickBase - start_tick) >= ticks) {
             cur_tcb->waitResult = WAIT_NONE;
             ExitCritical(basepri);
             return false;
@@ -171,14 +169,7 @@ uint8_t QueueReceive(Queue_t *queue, void *buff, uint32_t ticks) {
         }
 
         /* A wake-up does not reserve a message; register again if it was taken. */
-        cur_tcb->waitResult = WAIT_PENDING;
-        cur_tcb->waitTable = &queue->receiveTable;
-
-        StateAdd(cur_tcb, cur_tcb->waitTable);
-        StateAdd(cur_tcb, &stateTable[BLOCK]);
-        StateAdd(cur_tcb, &stateTable[DELAY]);
-        wakeTicksTable[cur_prio] = end_tick;
-        StateRemove(cur_tcb, &stateTable[READY]);
+        TaskBlocked(cur_tcb, &queue->receiveList, end_tick);
 
         SwitchTask();
         ExitCritical(basepri);

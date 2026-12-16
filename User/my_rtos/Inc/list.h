@@ -6,10 +6,12 @@
 #define container_of(ptr, type, member) \
     ((type *)((char *)(ptr) - offsetof(type, member)))
 
+typedef uint32_t tick_t;
+
 Class (ListNode_t) {
     ListNode_t *next;
     ListNode_t *prev;
-    uint64_t value;
+    tick_t value;
     void *theList;
 };
 
@@ -24,8 +26,13 @@ static inline ListNode_t *ListGetFirst(List_t *list) {
     return list->head.next;
 }
 
+static inline ListNode_t *ListGetLast(List_t *list) {
+    if (list->count == 0) return NULL;
+    return list->head.prev;
+}
+
 static inline uint8_t ListIsEmpty(const List_t *list) {
-    return list->count == 0 && list->head.next != &list->head;
+    return list->count == 0 && list->head.next == &list->head;
 }
 
 uint8_t ListInit(List_t *list);

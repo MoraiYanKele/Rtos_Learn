@@ -1,5 +1,6 @@
 #pragma once
 #include "config.h"
+#include "list.h"
 
 Class (Queue_t) {
     uint8_t *startPoint;
@@ -7,6 +8,8 @@ Class (Queue_t) {
     uint8_t *readPoint;
     uint8_t *writePoint;
     uint32_t messageNumber;
+    List_t sendList;
+    List_t receiveList;
     uint32_t sendTable;
     uint32_t receiveTable;
     uint32_t nodeSize;

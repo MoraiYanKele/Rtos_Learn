@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h> 
 #include "heap.h"
+#include "list.h"
 
 #define CONFIG_MAX_PRIORI           32
 #define CONFIG_MAX_SYSCALL_PRIORITY     11U
@@ -57,10 +58,16 @@ Class (Stack_Register) {
 
 Class (TCB_t) {
     volatile uint32_t *top_of_stack;
-    unsigned long priority;
+
+    uint8_t priority;
+    uint8_t basePriority;
+
     uint32_t *stack;
     Stack_Register *self_stack;
-    uint32_t *waitTable; // 当前对象的等待位图
+
+    ListNode_t stateNode;
+    ListNode_t ipcNode;
+
     WaitResult_t waitResult;
 };
 
@@ -132,7 +139,12 @@ void TaskCreate(TaskFunction_t taskCode, uint16_t const stackDepth,
                 uint32_t _priority, 
                 TaskHandle_t *const self);
                 
-void TaskDelay(uint16_t _ticks);
+void ReadyListAdd(TCB_t *task);
+void ReadyListRemove(TCB_t *task);
+void DelayListAdd(TCB_t *task, uint32_t wakeTick);
+void DelayListRemove(TCB_t *task);
+
+void TaskDelay(uint32_t _ticks);
 void CheckTicks(void);
 uint8_t IsTickReached(uint32_t now, uint32_t deadline);
 uint32_t StateAdd(TCB_t *self, uint32_t *stateTable);
@@ -140,3 +152,4 @@ uint32_t StateRemove(TCB_t *self, uint32_t *stateTable);
 uint8_t CheckState(TCB_t *self, uint32_t *stateTable);
 TaskHandle_t GetCurrentTCB();
 void TaskCompleteWaitLocked(TCB_t *task, WaitResult_t result);
+uint8_t TaskBlocked(TCB_t *task, List_t *waitList, tick_t deadline);

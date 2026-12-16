@@ -8,6 +8,14 @@ static void TaskExitError(void) {
 #define vPortSVCHandler SVC_Handler
 #define xPortPendSVHandler PendSV_Handler
 
+static List_t delayList1;
+static List_t delayList2;
+
+static List_t *currentDelayList = &delayList1;
+static List_t *overflowDelayList = &delayList2;
+
+static List_t readyList[CONFIG_MAX_PRIORI];
+
 uint32_t nextTicks = ~(uint32_t)0;
 uint32_t tickBase = 0;
 
@@ -57,8 +65,13 @@ void TaskCreate(TaskFunction_t taskCode, uint16_t const stackDepth,
     taskTcbTable[priority] = new_tcb;
     
     new_tcb->priority = priority;
+    new_tcb->basePriority = priority;
     new_tcb->stack = (uint32_t *)Heap_Malloc((size_t)stackDepth * sizeof(uint32_t));
     
+    ListNodeInit(&new_tcb->stateNode);    
+    ListNodeInit(&new_tcb->ipcNode);
+
+
     top_stack = new_tcb->stack + (stackDepth - (uint32_t)1);
     top_stack = (uint32_t *)((uint32_t)top_stack & ~(uint32_t)ALIGNMENT_MASK);
     new_tcb->top_of_stack = PortInitialiseStack(top_stack, taskCode, parameters, self);
@@ -79,6 +92,9 @@ void leisureTask(void *parameters) {
 }
 
 void SchedulerInit(void) {
+    ListInit(currentDelayList);
+    ListInit(overflowDelayList);
+    
     TaskCreate(leisureTask,
                128,
                NULL,
@@ -118,22 +134,40 @@ inline uint8_t IsTickReached(uint32_t now, uint32_t deadline) {
     return (uint32_t)(now - deadline) < TICK_HALF_RANGE;
 }
 
-void TaskDelay(uint16_t _ticks) {
+void ReadyListAdd(TCB_t *task) {
+    task->stateNode.value = 0;
 
-    if (_ticks == 0) {
+    ListAddEnd(&readyList[task->priority], &task->stateNode);
+
+}
+void ReadyListRemove(TCB_t *task) {
+    ListRemove(&readyList[task->priority], &task->stateNode);
+}
+void DelayListAdd(TCB_t *task, uint32_t wakeTick) {
+    task->stateNode.value = wakeTick;
+    
+    if (wakeTick < tickBase) {
+        ListAdd(overflowDelayList, &task->stateNode);
+    } else if (wakeTick >= tickBase) {
+        ListAdd(currentDelayList, &task->stateNode);
+    }
+}
+
+void DelayListRemove(TCB_t *task) {
+    ListRemove(task->stateNode.theList, &task->stateNode);
+}
+
+
+void TaskDelay(uint32_t ticks) {
+    if (ticks == 0) {
         SwitchTask();
         return;
     }
 
     uint32_t basepri = EnterCritical();
 
-    uint32_t priority = currentTCB->priority;
-    uint32_t task_bit = 1UL << priority;
-
-    wakeTicksTable[priority] = tickBase + (uint32_t)_ticks;
-    
-    stateTable[DELAY] |= task_bit;
-    stateTable[READY] &= ~task_bit;
+    ReadyListRemove(currentTCB);
+    DelayListAdd(currentTCB, tickBase + ticks);
 
     SwitchTask();
     ExitCritical(basepri);   
@@ -145,35 +179,34 @@ void TaskDelay(uint16_t _ticks) {
 // }
 
 void CheckTicks(void) {
-    uint8_t need_switch = false;
-    tickBase += 1;
 
-    uint32_t lookup_table = stateTable[DELAY];
+    if (++tickBase == 0) {
+        List_t *temp = currentDelayList;
+        currentDelayList = overflowDelayList;
+        overflowDelayList = temp;
+    }
 
-    while (lookup_table != 0) {
-        uint8_t i = FindHighestPriority(lookup_table);
-        uint32_t task_bit = 1UL << i;
+    ListNode_t *deadline_node;
 
-        lookup_table &= ~task_bit;
+    while (!ListIsEmpty(currentDelayList)) {
+        deadline_node = ListGetFirst(currentDelayList);
+        if (deadline_node->value > tickBase) {
+            break;
+        } 
+    
+        TaskHandle_t task = container_of(deadline_node, TCB_t, stateNode);
 
-        if (IsTickReached(tickBase, wakeTicksTable[i])) {
-            TaskHandle_t task = GetTaskHandle(i);
-
-            if (task->waitResult == WAIT_PENDING) {
-                TaskCompleteWaitLocked(task, WAIT_TIMEOUT);
-            } else {
-                wakeTicksTable[i] = 0;
-                stateTable[DELAY] &= ~task_bit;
-                stateTable[READY] |= task_bit;
-            }
-            if (task->priority > currentTCB->priority) {
-                need_switch = true;
-            }
+        if (task->waitResult == WAIT_PENDING) {
+            TaskCompleteWaitLocked(task, WAIT_TIMEOUT);
+        } else {
+            DelayListRemove(task);
+            ReadyListAdd(task);
+        }
+        if (task->priority > currentTCB->priority) {
+            SwitchTask();
         }
     }
-    if (need_switch) {
-        SwitchTask();
-    }
+
 }
 
 
@@ -296,22 +329,34 @@ void TaskCompleteWaitLocked(TCB_t *task, WaitResult_t result) {
     if (task->waitResult != WAIT_PENDING) {
         return;
     }
-
-    /* 各状态表以任务优先级对应的位表示该任务。 */
-    uint32_t bit = 1UL << task->priority;
-
-    if (task->waitTable != NULL) {
-        /* 从所属对象的等待位图中移除任务，并解除关联。 */
-        *task->waitTable &= ~bit;
-        task->waitTable = NULL;
+    if (task->ipcNode .theList != NULL) {
+        ListRemove(task->ipcNode.theList, &task->ipcNode);
     }
 
-    /* 清除阻塞和延时标记，同时取消已登记的唤醒时间。 */
-    stateTable[BLOCK] &= ~bit;
-    stateTable[DELAY] &= ~bit;
-    wakeTicksTable[task->priority] = 0;
+    if (task->stateNode.theList != NULL) {
+        DelayListRemove(task);
+    }
 
-    /* 保存等待结果，供任务恢复执行后读取，并允许调度器再次选中它。 */
     task->waitResult = result;
-    stateTable[READY] |= bit;
+
+    ReadyListAdd(task);
+}
+
+
+// 将任务阻塞，加入ipc等待链表，移除就绪表，加入延时表
+uint8_t TaskBlocked(TCB_t *task, List_t *waitList, tick_t deadline) {
+    if (task == NULL || waitList == NULL) return false;
+
+    task->ipcNode.value = CONFIG_MAX_PRIORI - 1U - task->priority;
+    ListAdd(waitList, &task->ipcNode);
+    
+    if (task->stateNode.theList != NULL) {
+        ReadyListRemove(task);
+    }
+    
+    DelayListAdd(task, deadline);
+
+    task->waitResult = WAIT_PENDING;
+
+    return true;
 }
